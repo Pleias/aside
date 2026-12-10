@@ -60,6 +60,9 @@ services:
       # rate limiter's per-IP tracking. Set to false only if you expose the API
       # directly without a trusted reverse proxy (AUD-20).
       - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-true}
+      - FETCH_TOKEN=${FETCH_TOKEN:-}
+      - FETCH_POOL_ID=${FETCH_POOL_ID:-}
+      - FETCH_ALLOWED_ORIGINS=${FETCH_ALLOWED_ORIGINS:-}
     networks:
       - rota-network
     healthcheck:

@@ -6,7 +6,32 @@
 #
 # Local (default):   SITE_ADDRESS=:80   → http://localhost
 # Production (HTTPS): SITE_ADDRESS=rota.example.com → Caddy gets a cert automatically
+{
+	# Remove the fetch destination from edge error logs, even if the core is down.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete z
+				}
+				request>headers>Authorization delete
+			}
+		}
+	}
+}
+
 {$SITE_ADDRESS::80} {
+	# Keep fetch bodies and their content encodings unchanged.
+	handle /api/v0/fetch {
+		reverse_proxy rota-core:8001 {
+			transport http {
+				compression off
+				keepalive off
+			}
+		}
+	}
+
 	# API, WebSockets, Swagger docs and health → core
 	@core path /api/* /ws/* /docs /docs/* /health
 	handle @core {
@@ -18,5 +43,6 @@
 		reverse_proxy rota-dashboard:3000
 	}
 
-	encode gzip
+	@other not path /api/v0/fetch
+	encode @other gzip
 }

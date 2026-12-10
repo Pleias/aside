@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -50,6 +51,7 @@ type Server struct {
 	cancelServices context.CancelFunc
 
 	// Handlers
+	fetchHandler         *handlers.FetchHandler
 	authHandler          *handlers.AuthHandler
 	healthHandler        *handlers.HealthHandler
 	dashboardHandler     *handlers.DashboardHandler
@@ -171,6 +173,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		authRL:               authRL,
 		corsOrigins:          cfg.CORSAllowedOrigins,
 		trustProxyHeaders:    cfg.TrustProxyHeaders,
+		fetchHandler:         handlers.NewFetchHandler(cfg.Fetch, db, log),
 		authHandler:          authHandler,
 		healthHandler:        healthHandler,
 		dashboardHandler:     dashboardHandler,
@@ -236,22 +239,35 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 
 // setupMiddleware configures middleware for the API server
 func (s *Server) setupMiddleware() {
-	// Handle OPTIONS requests first (for CORS preflight)
-	s.router.Use(OptionsMiddleware())
-
-	// CORS middleware
 	origins := s.corsOrigins
 	if len(origins) == 0 {
 		origins = []string{"*"}
 	}
-	s.router.Use(cors.Handler(cors.Options{
+	options := cors.Options{
 		AllowedOrigins:   origins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
 		ExposedHeaders:   []string{"Link"},
 		AllowCredentials: true,
 		MaxAge:           300,
-	}))
+	}
+	dashboardCORS := cors.Handler(options)
+	options.AllowedMethods = []string{"GET", "HEAD", "POST"}
+	options.ExposedHeaders = []string{"X-Fetch-Class", "X-Request-ID", "Retry-After"}
+	fetchCORS := cors.Handler(options)
+	s.router.Use(func(next http.Handler) http.Handler {
+		dashboard := OptionsMiddleware()(dashboardCORS(next))
+		fetch := fetchCORS(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == fetchPath {
+				// Use a server-generated ID in fetch logs, not caller-supplied text.
+				r.Header.Del(middleware.RequestIDHeader)
+				fetch.ServeHTTP(w, r)
+				return
+			}
+			dashboard.ServeHTTP(w, r)
+		})
+	})
 
 	s.router.Use(middleware.RequestID)
 	// Only derive the client IP from X-Forwarded-For / X-Real-IP when explicitly
@@ -265,8 +281,12 @@ func (s *Server) setupMiddleware() {
 	// No global timeout — health-check routes need minutes; individual routes handle their own timeouts
 }
 
-// setupRoutes configures all API routes
+const fetchPath = "/api/v0/fetch"
+
+// setupRoutes configures all API routes.
 func (s *Server) setupRoutes() {
+	s.router.Handle(fetchPath, s.fetchHandler)
+
 	// ── Fully public routes ────────────────────────────────────────────────
 	s.router.Get("/health", s.healthHandler.Health)
 
@@ -372,14 +392,21 @@ func (s *Server) setupRoutes() {
 	s.router.With(JWTMiddleware(s.jwtSecret)).Get("/ws/logs", s.websocketHandler.LogsWebSocket)
 }
 
-// Start starts the API server
+// Start opens the configured API port.
 func (s *Server) Start() error {
-	s.logger.Info("starting API server", "port", s.port)
-
-	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	listener, err := net.Listen("tcp", s.server.Addr)
+	if err != nil {
 		return fmt.Errorf("API server failed: %w", err)
 	}
+	return s.Serve(listener)
+}
 
+// Serve runs the API on an open listener.
+func (s *Server) Serve(listener net.Listener) error {
+	s.logger.Info("starting API server", "address", listener.Addr().String())
+	if err := s.server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		return fmt.Errorf("API server failed: %w", err)
+	}
 	return nil
 }
 

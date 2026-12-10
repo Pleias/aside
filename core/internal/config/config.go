@@ -50,6 +50,14 @@ type Config struct {
 	AuthGlobalLockoutMin   int // global lockout duration in minutes    (AUTH_GLOBAL_LOCKOUT_MINUTES, default 1)
 
 	GeoIP GeoIPConfig
+	Fetch FetchConfig
+}
+
+// FetchConfig limits fetch requests to one pool and a list of target origins.
+type FetchConfig struct {
+	Token          string
+	PoolID         int
+	AllowedOrigins []string
 }
 
 // GeoIPConfig controls the GeoIP batch enrichment pipeline (ip-api.com).
@@ -129,6 +137,11 @@ func Load() (*Config, error) {
 		AuthGlobalMaxPerMinute: getEnvAsInt("AUTH_GLOBAL_MAX_PER_MINUTE", 1000),
 		AuthGlobalLockoutMin:   getEnvAsInt("AUTH_GLOBAL_LOCKOUT_MINUTES", 1),
 
+		Fetch: FetchConfig{
+			Token:          os.Getenv("FETCH_TOKEN"),
+			PoolID:         getEnvAsInt("FETCH_POOL_ID", 0),
+			AllowedOrigins: strings.FieldsFunc(os.Getenv("FETCH_ALLOWED_ORIGINS"), func(r rune) bool { return r == ',' }),
+		},
 		GeoIP: GeoIPConfig{
 			BatchRequestsPerMinute: getEnvAsInt("GEOIP_BATCH_REQUESTS_PER_MINUTE", 15),
 			BatchSize:              getEnvAsInt("GEOIP_BATCH_SIZE", 100),
