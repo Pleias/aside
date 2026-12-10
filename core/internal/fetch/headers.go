@@ -3,7 +3,11 @@ package fetch
 import (
 	"net/http"
 	"strings"
+
+	"github.com/alpkeskin/rota/core/internal/apikey"
 )
+
+const CredentialHeader = "Z-Authorization"
 
 // stripConnection removes hop headers, including fields that the sender names.
 func stripConnection(h http.Header) {
@@ -20,11 +24,32 @@ func stripConnection(h http.Header) {
 	}
 }
 
+// targetCredentialError checks the two headers that carry target credentials.
+func (s *Service) targetCredentialError(scheme string, in http.Header) string {
+	for _, name := range []string{"Authorization", "X-API-Key"} {
+		for _, value := range in.Values(name) {
+			if scheme != "https" {
+				return "insecure-target-credentials"
+			}
+			for _, token := range strings.FieldsFunc(value, credentialSeparator) {
+				if strings.HasPrefix(token, apikey.Prefix) || s.isDashboardToken(token) {
+					return "invalid-target-credentials"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func credentialSeparator(r rune) bool {
+	return r == ' ' || r == '\t' || r == ',' || r == '=' || r == '"'
+}
+
 func requestHeaders(in http.Header) http.Header {
 	h := in.Clone()
 	stripConnection(h)
 	for _, name := range []string{
-		"Host", "Content-Length", "Authorization", "Cookie", "X-CSRF-Token", "X-Request-ID",
+		"Host", "Content-Length", CredentialHeader, "Cookie", "X-CSRF-Token", "X-Request-ID",
 		"Origin", "Referer", "Forwarded", "Via", "X-Real-IP", "X-Client-IP", "True-Client-IP",
 		"CF-Connecting-IP", "CF-Connecting-IPv6", "X-Original-URL", "X-Rewrite-URL",
 	} {

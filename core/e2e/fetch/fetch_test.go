@@ -44,7 +44,7 @@ func cases(t *testing.T) []csvCase {
 }
 func TestFetch(t *testing.T) {
 	cs := cases(t)
-	s := start(t)
+	s := start(t, "")
 	easy := slices.IndexFunc(cs, func(c csvCase) bool { return c.label == "easily scrapeable" })
 	if easy < 0 {
 		t.Fatal("missing easily scrapeable case")
@@ -62,6 +62,9 @@ func TestFetch(t *testing.T) {
 	})
 	_, err := s.db.Pool.Exec(t.Context(), "UPDATE proxies SET status='failed' WHERE id=$1", s.dead)
 	check(t, err)
+	t.Run("api keys", s.apiKeys)
+	t.Run("target credentials", s.targetCredentials)
+	t.Run("CORS", s.keyCORS)
 	missing := false
 	for _, c := range cs {
 		t.Run("csv/"+c.name, func(t *testing.T) {
@@ -147,7 +150,11 @@ func TestFetch(t *testing.T) {
 		t.Run("edge error redaction", func(t *testing.T) {
 			s.stopAPI()
 			p := s.target.plan(valid)
-			r := s.fetch(t, "GET", origin+p+"?secret="+privateQuery, "")
+			h := s.headers("")
+			h.Set("Authorization", "Bearer "+s.adminJWT)
+			h.Set("X-API-Key", targetKey)
+			r, err := s.call("GET", "z="+url.QueryEscape(trustedOrigin+p+"?secret="+privateQuery), "", h)
+			check(t, err)
 			if r.status != 502 {
 				t.Errorf("Caddy returned %d for the stopped API", r.status)
 			}
@@ -210,18 +217,9 @@ func (s *suite) forward(t *testing.T) {
 	}
 }
 func (s *suite) validation(t *testing.T) {
+	s.rejected(t, secondOrigin, s.headers(""), 403, "destination-denied")
 	p := s.target.plan(valid)
 	z := "z=" + url.QueryEscape(origin+p)
-	for _, token := range []string{"", "wrong"} {
-		h := s.headers("")
-		h.Del("Authorization")
-		if token != "" {
-			h.Set("Authorization", "Bearer "+token)
-		}
-		r, err := s.call("GET", z, "", h)
-		check(t, err)
-		r.expect(t, 401, "unauthorized")
-	}
 	for _, q := range []string{"", "z=", z + "&" + z, z + "&extra=1", "z=%zz", "z=%2Frelative", "z=" + url.QueryEscape(origin+p+"#")} {
 		r, err := s.call("GET", q, "", s.headers(""))
 		check(t, err)
@@ -332,20 +330,24 @@ func (s *suite) retry(t *testing.T) {
 func (s *suite) redirect(t *testing.T) {
 	for _, method := range []string{"GET", "HEAD", "POST"} {
 		p := s.target.plan(valid)
-		from := s.target.plan(reply{status: 307, location: other + p})
+		from := s.target.plan(reply{status: 307, location: trustedOther + p})
 		h := s.headers("")
 		h.Set("Cookie", "origin_secret=value")
-		h.Set("X-API-Key", "first-origin-only")
-		r, err := s.call(method, "z="+url.QueryEscape(origin+from), "", h)
+		h.Set("X-API-Key", targetKey)
+		h.Set("Authorization", "Bearer "+targetAuth)
+		r, err := s.call(method, "z="+url.QueryEscape(trustedOrigin+from), "", h)
 		check(t, err)
 		first := s.count(t, from, 1)[0]
+		if first.header.Get("Authorization") != "Bearer "+targetAuth || first.header.Get("X-API-Key") != targetKey {
+			t.Fatal("first origin did not receive target credentials")
+		}
 		if method == "POST" {
 			s.count(t, p, 0)
 			continue
 		}
 		r.expect(t, 200, "complete")
 		hit := s.count(t, p, 1)[0]
-		if hit.method != method || hit.host != ip+":18081" {
+		if hit.method != method || hit.host != ip+":18445" {
 			t.Fatal("redirect method or Host changed")
 		}
 		for _, key := range []string{"Cookie", "Authorization", "X-API-Key"} {

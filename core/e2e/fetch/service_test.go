@@ -90,16 +90,26 @@ func isolatedDB(t *testing.T, log *logger.Logger) *database.DB {
 }
 
 type suite struct {
-	base, token, logs string
-	client            *http.Client
-	db                *database.DB
-	target            *fixture
-	stopAPI           func()
-	dead              int
-	live              [2]int
+	base, token, logs                         string
+	adminUser, adminPassword, adminJWT, keyID string
+	secrets                                   []string
+	client                                    *http.Client
+	db                                        *database.DB
+	target                                    *fixture
+	stopAPI                                   func()
+	dead                                      int
+	live                                      [2]int
 }
 
-func start(t *testing.T) *suite {
+func start(t *testing.T, dashboardAddr string) *suite {
+	t.Helper()
+	// The hostname passes the origin check. Its loopback address must still fail before CONNECT.
+	t.Setenv("FETCH_ALLOWED_ORIGINS", origin+","+other+","+secure+","+trustedOrigin+","+trustedOther+",http://localhost:18080")
+	return startConfigured(t, dashboardAddr)
+}
+
+func startConfigured(t *testing.T, dashboardAddr string) *suite {
+	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "stdout-")
 	check(t, err)
 	t.Cleanup(func() { _ = f.Close() })
@@ -107,13 +117,12 @@ func start(t *testing.T) *suite {
 	os.Stdout = f
 	t.Cleanup(func() { os.Stdout = old })
 	log := logger.New("debug")
-	s := &suite{logs: f.Name(), token: rand.Text(), client: &http.Client{Transport: &http.Transport{}, Timeout: 35 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, target: newFixture()}
-	t.Cleanup(s.client.CloseIdleConnections)
+	s := &suite{logs: f.Name(), adminUser: "fixture-admin", adminPassword: rand.Text(), client: &http.Client{Transport: &http.Transport{}, Timeout: 35 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, target: newFixture()}
 	t.Cleanup(func() {
 		b, err := os.ReadFile(s.logs)
 		check(t, err)
-		for _, secret := range []string{s.token, proxyPass, proxyBasic, privateBody, privateQuery} {
-			if strings.Contains(string(b), secret) {
+		for _, secret := range append([]string{s.adminPassword, s.adminJWT, proxyPass, proxyBasic, privateBody, privateQuery, targetAuth, targetKey}, s.secrets...) {
+			if secret != "" && strings.Contains(string(b), secret) {
 				t.Error("stdout contains a request secret")
 			}
 		}
@@ -134,10 +143,13 @@ func start(t *testing.T) *suite {
 	for i := range s.live {
 		s.live[i] = add(startProxy(t, s.target, i))
 	}
-	t.Setenv("FETCH_TOKEN", s.token)
+	t.Setenv("ROTA_ADMIN_USER", s.adminUser)
+	t.Setenv("ROTA_ADMIN_PASSWORD", s.adminPassword)
+	t.Setenv("CORS_ALLOWED_ORIGINS", corsOrigin)
+	// The retired setting must not authorize requests, even if an operator leaves it in the environment.
+	t.Setenv("FETCH_TOKEN", retiredToken)
+	s.secrets = append(s.secrets, retiredToken)
 	t.Setenv("FETCH_POOL_ID", strconv.Itoa(pool))
-	// The hostname passes the origin check. Its loopback address must still fail before CONNECT.
-	t.Setenv("FETCH_ALLOWED_ORIGINS", origin+","+other+","+secure+","+trustedOrigin+",http://localhost:18080")
 	cfg, err := config.Load()
 	check(t, err)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -147,13 +159,14 @@ func start(t *testing.T) *suite {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	s.stopAPI = func() {
+		s.client.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		check(t, server.Shutdown(ctx))
 	}
 	t.Cleanup(s.stopAPI)
 	if binary := os.Getenv("FETCH_E2E_CADDY"); binary != "" {
-		s.base = startCaddy(t, binary, listener.Addr().String(), f)
+		s.base = startCaddy(t, binary, listener.Addr().String(), dashboardAddr, f)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -166,6 +179,7 @@ func start(t *testing.T) *suite {
 		if err == nil {
 			r.Body.Close()
 			if r.StatusCode == 200 {
+				s.loginAndCreateKey(t)
 				return s
 			}
 		}
@@ -196,7 +210,7 @@ func (s *suite) attempts(t *testing.T, id string) []attempt {
 		var a attempt
 		if json.Unmarshal([]byte(line), &a) == nil && a.Msg == "fetch attempt" && a.RequestID == id {
 			if a.Duration == nil || *a.Duration < 0 || len(a.ProxyID) == 0 {
-				t.Errorf("missing attempt fields: %s", line)
+				t.Error("missing attempt fields")
 			}
 			rows = append(rows, a)
 		}

@@ -34,18 +34,20 @@ func failure(status int, class string) Result {
 }
 
 type Service struct {
-	dest      *Destinations
-	pool      pool
-	cooldowns cooldowns
-	log       *logger.Logger
+	dest             *Destinations
+	pool             pool
+	cooldowns        cooldowns
+	isDashboardToken func(string) bool
+	log              *logger.Logger
 }
 
-func NewService(db *database.DB, poolID int, dest *Destinations, log *logger.Logger) *Service {
+func NewService(db *database.DB, poolID int, dest *Destinations, isDashboardToken func(string) bool, log *logger.Logger) *Service {
 	return &Service{
-		dest:      dest,
-		pool:      pool{db: db, repo: repository.NewPoolRepository(db), id: poolID},
-		cooldowns: cooldowns{until: make(map[string]time.Time)},
-		log:       log,
+		dest:             dest,
+		pool:             pool{db: db, repo: repository.NewPoolRepository(db), id: poolID},
+		cooldowns:        cooldowns{until: make(map[string]time.Time)},
+		isDashboardToken: isDashboardToken,
+		log:              log,
 	}
 }
 
@@ -61,6 +63,9 @@ func (s *Service) Fetch(ctx context.Context, id, method string, target *url.URL,
 	}
 	if err := s.dest.Check(target); err != nil {
 		return failure(http.StatusForbidden, "destination-denied")
+	}
+	if class := s.targetCredentialError(target.Scheme, in); class != "" {
+		return failure(http.StatusBadRequest, class)
 	}
 
 	headers := requestHeaders(in)

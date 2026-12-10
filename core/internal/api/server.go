@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alpkeskin/rota/core/internal/api/handlers"
+	"github.com/alpkeskin/rota/core/internal/apikey"
 	"github.com/alpkeskin/rota/core/internal/config"
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/proxy"
@@ -52,6 +53,7 @@ type Server struct {
 
 	// Handlers
 	fetchHandler         *handlers.FetchHandler
+	apiKeysHandler       *handlers.APIKeysHandler
 	authHandler          *handlers.AuthHandler
 	healthHandler        *handlers.HealthHandler
 	dashboardHandler     *handlers.DashboardHandler
@@ -77,6 +79,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	poolRepo := repository.NewPoolRepository(db)
 	userRepo := repository.NewUserRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
+	apiKeys := apikey.NewStore(db)
 
 	// Seed admin credentials from env on first start (no-op if already seeded).
 	// If the password was auto-generated (ROTA_ADMIN_PASSWORD unset), surface it
@@ -173,7 +176,8 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 		authRL:               authRL,
 		corsOrigins:          cfg.CORSAllowedOrigins,
 		trustProxyHeaders:    cfg.TrustProxyHeaders,
-		fetchHandler:         handlers.NewFetchHandler(cfg.Fetch, db, log),
+		fetchHandler:         handlers.NewFetchHandler(cfg.Fetch, db, apiKeys, authHandler.IsDashboardToken, log),
+		apiKeysHandler:       handlers.NewAPIKeysHandler(apiKeys),
 		authHandler:          authHandler,
 		healthHandler:        healthHandler,
 		dashboardHandler:     dashboardHandler,
@@ -253,6 +257,7 @@ func (s *Server) setupMiddleware() {
 	}
 	dashboardCORS := cors.Handler(options)
 	options.AllowedMethods = []string{"GET", "HEAD", "POST"}
+	options.AllowedHeaders = append(options.AllowedHeaders, "Z-Authorization", "X-API-Key")
 	options.ExposedHeaders = []string{"X-Fetch-Class", "X-Request-ID", "Retry-After"}
 	fetchCORS := cors.Handler(options)
 	s.router.Use(func(next http.Handler) http.Handler {
@@ -309,6 +314,10 @@ func (s *Server) setupRoutes() {
 		// Auth (require token — change-password, whoami)
 		r.Post("/auth/change-password", s.authHandler.ChangePassword)
 		r.Get("/auth/me", s.authHandler.GetAdminInfo)
+
+		r.Get("/api-keys", s.apiKeysHandler.List)
+		r.Post("/api-keys", s.apiKeysHandler.Create)
+		r.Delete("/api-keys/{id}", s.apiKeysHandler.Revoke)
 
 		// Health & Status
 		r.Get("/status", s.healthHandler.Status)

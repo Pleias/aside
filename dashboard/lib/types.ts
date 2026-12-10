@@ -449,3 +449,10 @@ export interface ProxyWithTags {
   city_name?: string
   isp?: string
 }
+
+export interface ApiKeyMetadata {
+  id: string
+  name: string
+  created_at: string
+  revoked_at: string | null
+}

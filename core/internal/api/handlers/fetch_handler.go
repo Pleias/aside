@@ -2,8 +2,6 @@ package handlers
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alpkeskin/rota/core/internal/apikey"
 	"github.com/alpkeskin/rota/core/internal/config"
 	"github.com/alpkeskin/rota/core/internal/database"
 	"github.com/alpkeskin/rota/core/internal/fetch"
@@ -23,36 +22,34 @@ import (
 const maxFetchRequestBytes = 8 << 20
 
 type FetchHandler struct {
-	credential [sha256.Size]byte
-	service    *fetch.Service
+	keys    *apikey.Store
+	service *fetch.Service
 }
 
-func NewFetchHandler(cfg config.FetchConfig, db *database.DB, log *logger.Logger) *FetchHandler {
-	h := &FetchHandler{}
-	if cfg.Token == "" && cfg.PoolID == 0 && len(cfg.AllowedOrigins) == 0 {
+func NewFetchHandler(cfg config.FetchConfig, db *database.DB, keys *apikey.Store, isDashboardToken func(string) bool, log *logger.Logger) *FetchHandler {
+	h := &FetchHandler{keys: keys}
+	if cfg.PoolID == 0 && len(cfg.AllowedOrigins) == 0 {
 		return h
 	}
 	destinations, err := fetch.NewDestinations(cfg.AllowedOrigins)
-	if err != nil || cfg.Token == "" || cfg.PoolID <= 0 {
-		log.Warn("fetch is disabled: check FETCH_TOKEN, FETCH_POOL_ID, and FETCH_ALLOWED_ORIGINS")
+	if err != nil || cfg.PoolID <= 0 {
+		log.Warn("fetch is disabled: check FETCH_POOL_ID and FETCH_ALLOWED_ORIGINS")
 		return h
 	}
-	h.credential = sha256.Sum256([]byte(cfg.Token))
-	h.service = fetch.NewService(db, cfg.PoolID, destinations, log)
+	h.service = fetch.NewService(db, cfg.PoolID, destinations, isDashboardToken, log)
 	return h
 }
 
-func (h *FetchHandler) authorized(header http.Header) bool {
-	values := header.Values("Authorization")
+func (h *FetchHandler) authorized(ctx context.Context, header http.Header) (bool, error) {
+	values := header.Values(fetch.CredentialHeader)
 	if len(values) != 1 {
-		return false
+		return false, nil
 	}
 	scheme, value, ok := strings.Cut(values[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return false
+		return false, nil
 	}
-	digest := sha256.Sum256([]byte(value))
-	return subtle.ConstantTimeCompare(digest[:], h.credential[:]) == 1
+	return h.keys.Authenticate(ctx, value)
 }
 
 func (h *FetchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,8 +59,16 @@ func (h *FetchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeFetchResult(w, r.Method, fetch.Result{Status: http.StatusServiceUnavailable, Class: "fetch-disabled"})
 		return
 	}
-	if !h.authorized(r.Header) {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="fetch"`)
+	deadline := time.Now().Add(fetch.CallTimeout)
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	authorized, err := h.authorized(ctx, r.Header)
+	if err != nil {
+		writeFetchResult(w, r.Method, fetch.Result{Status: http.StatusServiceUnavailable, Class: "auth-unavailable"})
+		return
+	}
+	if !authorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="fetch", header="Z-Authorization"`)
 		writeFetchResult(w, r.Method, fetch.Result{Status: http.StatusUnauthorized, Class: "unauthorized"})
 		return
 	}
@@ -86,9 +91,6 @@ func (h *FetchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deadline := time.Now().Add(fetch.CallTimeout)
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	defer cancel()
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(deadline)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxFetchRequestBytes))

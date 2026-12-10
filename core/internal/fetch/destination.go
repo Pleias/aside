@@ -13,11 +13,17 @@ import (
 
 var errDestination = errors.New("fetch destination not allowed")
 
-type Destinations struct{ origins map[string]struct{} }
+type Destinations struct {
+	allPublic bool
+	origins   map[string]struct{}
+}
 
 func NewDestinations(origins []string) (*Destinations, error) {
 	if len(origins) == 0 {
 		return nil, errDestination
+	}
+	if len(origins) == 1 && strings.TrimSpace(origins[0]) == "*" {
+		return &Destinations{allPublic: true}, nil
 	}
 	d := &Destinations{origins: make(map[string]struct{}, len(origins))}
 	for _, item := range origins {
@@ -103,14 +109,16 @@ func origin(u *url.URL) string {
 	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(host), port)
 }
 
-// Check verifies the origin. Send also checks every resolved address before it opens a tunnel.
+// Check validates the target before it applies the origin policy. Send checks every resolved address before it opens a tunnel.
 func (d *Destinations) Check(u *url.URL) error {
-	if d != nil {
-		if _, ok := d.origins[origin(u)]; ok {
-			return nil
-		}
+	key := origin(u)
+	if d == nil || key == "" {
+		return errDestination
 	}
-	return errDestination
+	if _, listed := d.origins[key]; !listed && !d.allPublic {
+		return errDestination
+	}
+	return nil
 }
 
 // Global unicast alone includes private, transition, and special-purpose networks.

@@ -7,15 +7,18 @@
 # Local (default):   SITE_ADDRESS=:80   → http://localhost
 # Production (HTTPS): SITE_ADDRESS=rota.example.com → Caddy gets a cert automatically
 {
-	# Remove the fetch destination from edge error logs, even if the core is down.
+	# Remove credentials and the fetch destination from edge error logs.
 	log default {
 		format filter {
 			wrap json
 			fields {
 				request>uri query {
 					delete z
+					delete token
 				}
 				request>headers>Authorization delete
+				request>headers>Z-Authorization delete
+				request>headers>X-Api-Key delete
 			}
 		}
 	}

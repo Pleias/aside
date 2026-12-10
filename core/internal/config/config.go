@@ -53,9 +53,8 @@ type Config struct {
 	Fetch FetchConfig
 }
 
-// FetchConfig limits fetch requests to one pool and a list of target origins.
+// FetchConfig selects the proxy pool and the permitted public origins.
 type FetchConfig struct {
-	Token          string
 	PoolID         int
 	AllowedOrigins []string
 }
@@ -111,6 +110,12 @@ func Load() (*Config, error) {
 		adminPassGenerated = true
 	}
 
+	var fetchOrigins []string
+	if raw := os.Getenv("FETCH_ALLOWED_ORIGINS"); raw != "" {
+		// Keep empty fields so a malformed list cannot turn into a single wildcard.
+		fetchOrigins = strings.Split(raw, ",")
+	}
+
 	cfg := &Config{
 		ProxyPort: getEnvAsInt("PROXY_PORT", 8000),
 		APIPort:   getEnvAsInt("API_PORT", 8001),
@@ -138,9 +143,8 @@ func Load() (*Config, error) {
 		AuthGlobalLockoutMin:   getEnvAsInt("AUTH_GLOBAL_LOCKOUT_MINUTES", 1),
 
 		Fetch: FetchConfig{
-			Token:          os.Getenv("FETCH_TOKEN"),
 			PoolID:         getEnvAsInt("FETCH_POOL_ID", 0),
-			AllowedOrigins: strings.FieldsFunc(os.Getenv("FETCH_ALLOWED_ORIGINS"), func(r rune) bool { return r == ',' }),
+			AllowedOrigins: fetchOrigins,
 		},
 		GeoIP: GeoIPConfig{
 			BatchRequestsPerMinute: getEnvAsInt("GEOIP_BATCH_REQUESTS_PER_MINUTE", 15),

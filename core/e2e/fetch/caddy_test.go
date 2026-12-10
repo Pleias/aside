@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func startCaddy(t *testing.T, binary, backend string, logs *os.File) string {
+func startCaddy(t *testing.T, binary, backend, dashboard string, logs *os.File) string {
 	t.Helper()
 	binary, err := filepath.Abs(binary)
 	check(t, err)
@@ -20,7 +20,10 @@ func startCaddy(t *testing.T, binary, backend string, logs *os.File) string {
 	dir := t.TempDir()
 	site := "http://" + unusedAddress(t)
 	env := []string{"SITE_ADDRESS=" + site, "HOME=" + dir, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"), "XDG_DATA_HOME=" + filepath.Join(dir, "data"), "XDG_CACHE_HOME=" + filepath.Join(dir, "cache")}
-	local := strings.NewReplacer("rota-core:8001", backend, "rota-dashboard:3000", "127.0.0.1:1").Replace(string(source))
+	if dashboard == "" {
+		dashboard = "127.0.0.1:1"
+	}
+	local := strings.NewReplacer("rota-core:8001", backend, "rota-dashboard:3000", dashboard).Replace(string(source))
 	file := filepath.Join(dir, "Caddyfile")
 	// Bind only to loopback. Keep the production log filters in the global block.
 	start, rest, ok := strings.Cut(local, "\n{\n")

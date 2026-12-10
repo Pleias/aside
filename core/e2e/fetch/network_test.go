@@ -21,19 +21,24 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 const (
-	ip            = "93.184.216.34"
-	origin        = "http://" + ip + ":18080"
-	other         = "http://" + ip + ":18081"
-	secure        = "https://" + ip + ":18443"
-	trustedOrigin = "https://" + ip + ":18444"
-	pdf           = "%PDF-1.7\nfixture\n%%EOF\n"
-	privateBody   = "body-canary-761b"
-	privateQuery  = "query-canary-8ee2"
+	ip              = "93.184.216.34"
+	secondIP        = "1.1.1.1"
+	secondAuthority = secondIP + ":18444"
+	secondOrigin    = "https://" + secondAuthority
+	origin          = "http://" + ip + ":18080"
+	other           = "http://" + ip + ":18081"
+	secure          = "https://" + ip + ":18443"
+	trustedOrigin   = "https://" + ip + ":18444"
+	trustedOther    = "https://" + ip + ":18445"
+	pdf             = "%PDF-1.7\nfixture\n%%EOF\n"
+	privateBody     = "body-canary-761b"
+	privateQuery    = "query-canary-8ee2"
 )
 
 type reply struct {
@@ -56,9 +61,10 @@ type route struct {
 	hits    []hit
 }
 type fixture struct {
-	mu     sync.Mutex
-	routes map[string]*route
-	denied int
+	mu       sync.Mutex
+	routes   map[string]*route
+	denied   int
+	connects atomic.Int64
 }
 
 func newFixture() *fixture { return &fixture{routes: make(map[string]*route)} }
@@ -167,10 +173,12 @@ func startProxy(t *testing.T, f *fixture, i int) proxyConfig {
 	unknownTarget := tlsTarget(t, target, unknown.server)
 	t.Cleanup(plain.Close)
 	destinations := map[string]string{
-		ip + ":18080": plain.Listener.Addr().String(), ip + ":18081": plain.Listener.Addr().String(),
-		ip + ":18443": unknownTarget.Listener.Addr().String(), ip + ":18444": trustedTarget.Listener.Addr().String(),
+		secondAuthority: trustedTarget.Listener.Addr().String(),
+		ip + ":18080":   plain.Listener.Addr().String(), ip + ":18081": plain.Listener.Addr().String(),
+		ip + ":18445": trustedTarget.Listener.Addr().String(), ip + ":18443": unknownTarget.Listener.Addr().String(), ip + ":18444": trustedTarget.Listener.Addr().String(),
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.connects.Add(1)
 		if i == 1 && (r.TLS == nil || r.Header.Get("Proxy-Authorization") != "Basic "+proxyBasic) {
 			w.Header().Set("Proxy-Authenticate", `Basic realm="fetch fixture"`)
 			w.WriteHeader(http.StatusProxyAuthRequired)
@@ -232,7 +240,7 @@ func (s *suite) call(method, query, body string, h http.Header) (result, error) 
 	return result{resp.StatusCode, resp.Header, string(b)}, err
 }
 func (s *suite) headers(accept string) http.Header {
-	h := http.Header{"Authorization": {"Bearer " + s.token}}
+	h := http.Header{"Z-Authorization": {"Bearer " + s.token}}
 	if accept != "" {
 		h.Set("Accept", accept)
 	}
@@ -259,11 +267,17 @@ func (s *suite) count(t *testing.T, path string, n int) []hit {
 	if len(hits) != n {
 		t.Fatalf("target received %d requests, want %d", len(hits), n)
 	}
+	secrets := append([]string{proxyPass, proxyBasic, s.adminJWT}, s.secrets...)
 	for _, h := range hits {
+		if len(h.header.Values("Z-Authorization")) != 0 {
+			t.Fatal("service header reached target")
+		}
 		for _, values := range h.header {
 			for _, v := range values {
-				if strings.Contains(v, s.token) || strings.Contains(v, proxyPass) || strings.Contains(v, proxyBasic) {
-					t.Fatal("service credential reached target")
+				for _, secret := range secrets {
+					if strings.Contains(v, secret) {
+						t.Fatal("service credential reached target")
+					}
 				}
 			}
 		}
@@ -302,7 +316,7 @@ func newIdentity() (identity, error) {
 		return identity{}, err
 	}
 	leaf := x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP(ip), net.IPv4(127, 0, 0, 1)},
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP(ip), net.ParseIP(secondIP), net.IPv4(127, 0, 0, 1)},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, &leaf, &ca, leafPub, key)
 	if err != nil {

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,6 +33,7 @@ func NewAuthHandler(settingsRepo *repository.SettingsRepository, adminRepo *repo
 }
 
 // Login handles user login for dashboard/API access
+//
 //	@Summary		User login
 //	@Description	Authenticate user and receive JWT token
 //	@Tags			auth
@@ -177,6 +179,21 @@ func (h *AuthHandler) generateToken(username string) (string, error) {
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(h.jwtSecret)
+}
+
+// IsDashboardToken checks the signature that generateToken writes. Fetch must not forward even an expired dashboard token.
+func (h *AuthHandler) IsDashboardToken(value string) bool {
+	dot := strings.LastIndexByte(value, '.')
+	if dot < 0 || !strings.Contains(value[:dot], ".") {
+		return false
+	}
+	method := jwt.SigningMethodHS256
+	encoded := value[dot+1:]
+	if len(encoded) != base64.RawURLEncoding.EncodedLen(method.Hash.Size()) {
+		return false
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(encoded)
+	return err == nil && method.Verify(value[:dot], signature, h.jwtSecret) == nil
 }
 
 // jsonResponse sends a JSON response

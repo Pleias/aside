@@ -580,6 +580,20 @@ var migrations = []Migration{
 			ALTER TABLE proxy_sources DROP COLUMN IF EXISTS provider;
 		`,
 	},
+	{
+		Version:     28,
+		Description: "Create the organization API key table",
+		Up: `
+			CREATE TABLE api_keys (
+				id UUID PRIMARY KEY,
+				name VARCHAR(100) NOT NULL CHECK (char_length(name) > 0),
+				secret_hash BYTEA NOT NULL CHECK (octet_length(secret_hash) = 32),
+				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				revoked_at TIMESTAMPTZ
+			);
+		`,
+		Down: `DROP TABLE api_keys;`,
+	},
 }
 
 // Migrate runs all pending migrations

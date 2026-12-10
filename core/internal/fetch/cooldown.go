@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// Each approved origin has at most one cooldown time in this process.
+// Each origin has at most one cooldown time in this process.
 type cooldowns struct {
-	mu    sync.Mutex
-	until map[string]time.Time
+	mu        sync.Mutex
+	until     map[string]time.Time
+	nextSweep time.Time
 }
 
 func retryDelay(value string, fallback time.Duration) time.Duration {
@@ -34,7 +35,17 @@ func retryDelay(value string, fallback time.Duration) time.Duration {
 func (c *cooldowns) extend(key string, delay time.Duration) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until := time.Now().Add(delay)
+	now := time.Now()
+	if !now.Before(c.nextSweep) {
+		// With unrestricted public origins, callers might never visit a rate-limited site again.
+		for origin, until := range c.until {
+			if !until.After(now) {
+				delete(c.until, origin)
+			}
+		}
+		c.nextSweep = now.Add(time.Minute)
+	}
+	until := now.Add(delay)
 	if until.After(c.until[key]) {
 		c.until[key] = until
 	}

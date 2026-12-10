@@ -1,4 +1,5 @@
 import {
+  ApiKeyMetadata,
   Proxy,
   ProxiesResponse,
   DashboardStats,
@@ -135,6 +136,22 @@ class ApiClient {
     // Update stored token so session stays valid after username/password change
     this.setToken(res.token)
     return res
+  }
+
+  async getApiKeys(): Promise<{ keys: ApiKeyMetadata[] }> {
+    return this.request("/api/v1/api-keys", { cache: "no-store" })
+  }
+
+  async createApiKey(name: string): Promise<{ key: ApiKeyMetadata; secret: string }> {
+    return this.request("/api/v1/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+      cache: "no-store",
+    })
+  }
+
+  async revokeApiKey(id: string): Promise<void> {
+    return this.request(`/api/v1/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" })
   }
 
   // Dashboard
