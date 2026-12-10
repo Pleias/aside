@@ -114,7 +114,6 @@ export default function ApiKeysPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
-                <TableHead>Public key ID</TableHead>
                 <TableHead>Created</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Revoked</TableHead>
@@ -125,7 +124,6 @@ export default function ApiKeysPage() {
               {keys.map(key => (
                 <TableRow key={key.id}>
                   <TableCell className="font-mono font-medium">{key.name}</TableCell>
-                  <TableCell className="font-mono">{key.id}</TableCell>
                   <TableCell className="num">{formatDateTime(key.created_at)}</TableCell>
                   <TableCell><Tag strong={key.revoked_at === null}>{key.revoked_at === null ? "Active" : "Revoked"}</Tag></TableCell>
                   <TableCell className="num">{formatDateTime(key.revoked_at)}</TableCell>
@@ -183,9 +181,15 @@ export default function ApiKeysPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke key “{dialog?.kind === "revoke" && dialog.key.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Public key ID: <code>{dialog?.kind === "revoke" && dialog.key.id}</code>.
-              Clients can no longer use this key after you revoke it.
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>Public key ID: <code>{dialog?.kind === "revoke" && dialog.key.id}</code></p>
+                <p>
+                  Before you revoke this key, match the public key ID above to <code>&lt;id&gt;</code> in your API key: <code>rota_fetch_&lt;id&gt;.&lt;secret&gt;</code>.
+                  Fetch requests require the full key in <code>Z-Authorization: Bearer &lt;key&gt;</code>.
+                </p>
+                <p>After you revoke this key, Rota rejects new fetch requests that use it.</p>
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
